@@ -10,14 +10,26 @@ from streamlit_autorefresh import st_autorefresh
 
 st.set_page_config(page_title="Hiringhood | Multi-contest MCQ Monitor", page_icon="📊", layout="wide")
 IST = ZoneInfo("Asia/Kolkata")
-DB_NAME = os.getenv("MONGO_DB", "Marketplace")
+
+
+def setting(name, default):
+    value = os.getenv(name)
+    if value is not None:
+        return value
+    try:
+        return st.secrets.get(name, default)
+    except Exception:
+        return default
+
+
+DB_NAME = setting("MONGO_DB", "Marketplace")
 DEFAULT_IDS = [
     "6ae0de9ac4a2c5c791cfea9f",  # Data Engineer - Mid
     "6ae0de2aadbc2668e8190525",  # Data Engineer - Junior
     "6ae0dfbfadbc2668e8190529",  # Data Engineer - Senior
 ]
-CONTEST_IDS = [x.strip() for x in os.getenv("MATCHDAY_CONTEST_IDS", ",".join(DEFAULT_IDS)).split(",") if x.strip()]
-REFRESH_MS = max(1, int(os.getenv("REFRESH_MINUTES", "25"))) * 60 * 1000
+CONTEST_IDS = [x.strip() for x in setting("MATCHDAY_CONTEST_IDS", ",".join(DEFAULT_IDS)).split(",") if x.strip()]
+REFRESH_MS = max(1, int(setting("REFRESH_MINUTES", "25"))) * 60 * 1000
 
 
 def sid(value):
@@ -40,6 +52,22 @@ def timestamp(value):
 
 def fmt_date(value):
     return timestamp(value).astimezone(IST).strftime("%d %b %Y %I:%M %p") if isinstance(value, datetime) else ""
+
+
+def date_label(value):
+    """Normalize Mongo booking dates (date, datetime, or string) for selection and grouping."""
+    if isinstance(value, datetime):
+        return timestamp(value).astimezone(IST).strftime("%Y-%m-%d")
+    if value is None or str(value).strip() == "":
+        return ""
+    text = str(value).strip()
+    if len(text) == 10 and text[4] == "-":
+        try:
+            return datetime.strptime(text, "%Y-%m-%d").strftime("%Y-%m-%d")
+        except ValueError:
+            pass
+    parsed = pd.to_datetime(text, errors="coerce", dayfirst=True)
+    return parsed.strftime("%Y-%m-%d") if not pd.isna(parsed) else str(value).strip()
 
 
 def normal_email(value):
@@ -87,7 +115,7 @@ def load_data(_client, ids):
     attempts = list(db.mcqAttempts.find({"contestId": {"$in": cid_values}}, {"contestId": 1, "jobseekerId": 1, "recruiterId": 1, "status": 1, "startedAt": 1, "submittedAt": 1, "result.percentageScore": 1}))
     candidate_ids = {sid(x.get("jobSeekerId")) for x in members if x.get("jobSeekerId")}
     candidate_ids.update(sid(x.get("jobseekerId")) for x in attempts if x.get("jobseekerId"))
-    users = list(db.users.find({"_id": {"$in": mongo_ids(list(candidate_ids))}}, {"email": 1, "source": 1, "name": 1, "firstName": 1, "lastName": 1}))
+    users = list(db.users.find({"_id": {"$in": mongo_ids(list(candidate_ids))}}, {"email": 1, "source": 1, "name": 1, "firstName": 1, "lastName": 1, "createdAt": 1}))
     profiles = list(db.jobSeekerProfile.find({"_id": {"$in": mongo_ids(list(candidate_ids))}}, {"personal_info.firstName": 1, "personal_info.middleName": 1, "personal_info.lastName": 1, "personal_info.email": 1, "personal_info.phoneNumber": 1, "work_experience.currentLocation": 1, "work_experience.isCurrentlyWorking": 1, "completeResumeDetails.parsed_resume.ResumeParserData.Address.City": 1, "completeResumeDetails.parsed_resume.ResumeParserData.Address.State": 1}))
     # One upload may appear multiple times. Choose a candidate/contest-specific record without multiplying totals.
     uploads = list(db.recruiterAddProfiles.find({"contestId": {"$in": cid_values}}, {"contestId": 1, "recruiterId": 1, "jobseekerDetails.jsId": 1, "jobseekerDetails.source": 1, "jobseekerDetails.createdAt": 1}))
@@ -179,6 +207,7 @@ def build_rows(data):
             "Phone Number": info.get("phoneNumber") or "",
             "Jobseeker Location": jobseeker_location(p),
             "Profile Source": upload.get("source") or u.get("source") or "",
+            "Platform Upload Date": date_label((upload.get("createdAt") or u.get("createdAt"))),
             "Recruiter Name": recruiter_name,
             "Recruiter Email": rec_email,
             "MCQ Given?": "Yes" if has_attempt else "No",
@@ -187,6 +216,7 @@ def build_rows(data):
             "Score (%)": (a.get("result") or {}).get("percentageScore"),
             "MCQ Started (IST)": fmt_date(a.get("startedAt")),
             "Submitted (IST)": fmt_date(a.get("submittedAt")),
+            "MCQ Completed Date": date_label(a.get("submittedAt")) if completed else "",
             "Application Status": m.get("applicationStatus") or "",
             "Slot Date": booking.get("slotDate", "") if booking else "",
             "Slot Time": booking.get("slotTime", "") if booking else "",
@@ -205,6 +235,9 @@ if not uri:
         uri = ""
 if not uri:
     st.error("Configure MONGODB_URI as a Streamlit secret or environment variable using a read-only MongoDB user.")
+    st.stop()
+if "<username>" in uri or "<cluster>" in uri or "<url-encoded-password>" in uri:
+    st.error("Replace the sample MONGODB_URI in .streamlit/secrets.toml with your MongoDB connection string, then refresh this page.")
     st.stop()
 if not CONTEST_IDS or any(not ObjectId.is_valid(cid) for cid in CONTEST_IDS):
     st.error("MATCHDAY_CONTEST_IDS must be a comma-separated list of valid MongoDB ObjectIds.")
@@ -232,37 +265,64 @@ selected = st.multiselect("Contests", options=all_names, default=all_names)
 view = df[df["Contest"].isin(selected)]
 st.caption(f"Last fetched {datetime.now(IST).strftime('%d %b %Y %I:%M:%S %p IST')} · MCQ completed means evaluated + submitted, not necessarily passed.")
 
+# Limit the dashboard to the latest upcoming matchday, plus candidates uploaded
+# after November 1 who may not have booked that matchday yet.
+booking_rows = view[view["Slot Date"].fillna("").astype(str).ne("")].copy()
+booking_rows["Matchday Date"] = booking_rows["Slot Date"].map(date_label)
+available_dates = sorted(d for d in booking_rows["Matchday Date"].unique().tolist() if d)
+today_label = datetime.now(IST).strftime("%Y-%m-%d")
+upcoming_dates = [d for d in available_dates if d >= today_label]
+latest_matchday = max(upcoming_dates) if upcoming_dates else (max(available_dates) if available_dates else "")
+upload_cutoff = f"{datetime.now(IST).year}-11-01"
+if latest_matchday:
+    latest_matchday_display = datetime.strptime(latest_matchday, "%Y-%m-%d").strftime("%d %b %Y") if len(latest_matchday) == 10 and latest_matchday[4] == "-" else latest_matchday
+    st.caption(f"Showing jobseekers booked for the latest matchday ({latest_matchday_display}) and jobseekers uploaded after 1 Nov {datetime.now(IST).year}.")
+    view = view[
+        (view["Slot Date"].map(date_label) == latest_matchday)
+        | (view["Platform Upload Date"].fillna("").astype(str) > upload_cutoff)
+    ].copy()
+else:
+    st.caption(f"No synced slot dates found. Showing jobseekers uploaded after 1 Nov {datetime.now(IST).year}.")
+    view = view[view["Platform Upload Date"].fillna("").astype(str) > upload_cutoff].copy()
+# Recent uploads can retain older candidate-level bookings; count only the selected matchday.
+view["Latest Matchday Booked?"] = view["Slot Date"].map(date_label).eq(latest_matchday) if latest_matchday else False
+completed_rows = view["MCQ Status"].eq("evaluated") & view["Submitted (IST)"].fillna("").astype(str).ne("")
+has_slot = view["Slot Date"].fillna("").astype(str).ne("")
+latest_booked = view["Latest Matchday Booked?"]
+view.loc[completed_rows & latest_booked, "Status"] = "🟢 MCQ + slot booked"
+view.loc[completed_rows & has_slot & ~latest_booked, "Status"] = "🟣 MCQ completed + other-date slot booked"
+view.loc[completed_rows & ~has_slot, "Status"] = "🟠 MCQ completed only"
+view.loc[~completed_rows & latest_booked, "Status"] = "🔵 Latest slot booked, MCQ pending"
+view.loc[~completed_rows & has_slot & ~latest_booked, "Status"] = "🟣 Other-date slot booked, MCQ pending"
+booking_rows = view[view["Slot Date"].fillna("").astype(str).ne("")].copy()
+booking_rows["Matchday Date"] = booking_rows["Slot Date"].map(date_label)
+
 if not view.empty:
-    complete = view["Status"].isin(["🟢 MCQ + slot booked", "🟠 MCQ completed only"])
-    booked = view["Status"].isin(["🟢 MCQ + slot booked", "🔵 Slot booked, MCQ pending"])
+    booked = view["Latest Matchday Booked?"]
     metrics = [
-        ("Contest candidate rows", len(view)),
+        ("Jobseekers", len(view)),
         ("MCQ attempted", int((view["MCQ Given?"] == "Yes").sum())),
-        ("MCQ completed", int(complete.sum())),
         ("Slots booked", int(booked.sum())),
-        ("MCQ + slot", int((view["Status"] == "🟢 MCQ + slot booked").sum())),
     ]
-    for column, (label, value) in zip(st.columns(5), metrics):
+    for column, (label, value) in zip(st.columns(3), metrics):
         column.metric(label, value)
     st.subheader("Contest-wise MCQ summary")
     summary = view.groupby("Contest", sort=False).agg(
         Candidates=("Jobseeker ID", "count"),
-        MCQ_Attempted=("MCQ Given?", lambda x: int((x == "Yes").sum())),
-        MCQ_Completed=("MCQ Status", lambda x: int((x == "evaluated").sum())),
-        Slots_Booked=("Slot Date", lambda x: int(x.fillna("").astype(str).ne("").sum())),
+        MCQ_Completed=("Status", lambda x: int(x.isin(["🟢 MCQ + slot booked", "🟠 MCQ completed only", "🟣 MCQ completed + other-date slot booked"]).sum())),
+        Slots_Booked=("Latest Matchday Booked?", "sum"),
     ).reset_index()
     st.dataframe(summary, hide_index=True, use_container_width=True)
-    left, right = st.columns(2)
-    with left:
-        st.subheader("Candidate progress")
-        st.bar_chart(view["Status"].value_counts())
-    with right:
-        st.subheader("Bookings by slot")
-        booked_rows = view[view["Slot Date"].fillna("").astype(str).ne("")]
-        if booked_rows.empty:
-            st.info("No synced slot bookings for the selected contests.")
-        else:
-            st.dataframe(booked_rows.groupby(["Slot Date", "Slot Time"]).size().reset_index(name="Contest memberships"), hide_index=True, use_container_width=True)
+    st.subheader("Bookings by latest matchday")
+    selected_bookings = booking_rows[booking_rows["Matchday Date"] == latest_matchday]
+    if selected_bookings.empty:
+        st.info("No synced slot bookings for the latest matchday.")
+    else:
+        slots = selected_bookings.groupby(["Matchday Date", "Slot Time"], dropna=False).agg(
+            Candidates=("Jobseeker ID", "nunique"),
+        ).reset_index().sort_values(["Matchday Date", "Slot Time"])
+        slots["Matchday Date"] = slots["Matchday Date"].map(lambda d: datetime.strptime(d, "%Y-%m-%d").strftime("%d %b %Y") if len(d) == 10 and d[4] == "-" else d)
+        st.dataframe(slots, hide_index=True, use_container_width=True)
 
 st.subheader("Candidate-level tracker")
 statuses = ["All"] + sorted(view["Status"].dropna().unique().tolist())
@@ -277,6 +337,7 @@ if mcq_filter != "All":
 if search:
     columns = ["Name", "Email", "Phone Number", "Jobseeker Location", "Recruiter Name", "Jobseeker ID"]
     filtered = filtered[filtered[columns].fillna("").astype(str).apply(lambda col: col.str.contains(search, case=False, regex=False)).any(axis=1)]
-st.dataframe(filtered, hide_index=True, use_container_width=True, height=470)
-st.download_button("Download filtered CSV", filtered.to_csv(index=False).encode("utf-8-sig"), file_name=f"hh_multi_contest_mcq_{datetime.now(IST).strftime('%Y%m%d_%H%M')}.csv", mime="text/csv")
+display_filtered = filtered.drop(columns=["Latest Matchday Booked?"], errors="ignore")
+st.dataframe(display_filtered, hide_index=True, use_container_width=True, height=470)
+st.download_button("Download filtered CSV", display_filtered.to_csv(index=False).encode("utf-8-sig"), file_name=f"hh_multi_contest_mcq_{datetime.now(IST).strftime('%Y%m%d_%H%M')}.csv", mime="text/csv")
 st.caption("A candidate may appear once per contest. Slot bookings have no contestId and are attributed via verified contest membership; Zoho-only bookings not synced to matchdaySlotBookings are excluded. Missing profile source/recruiter fields remain blank rather than inferred.")
