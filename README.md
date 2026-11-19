@@ -26,11 +26,12 @@ Optional environment variables:
 
 - `MONGO_DB`: default `Marketplace`
 - `MATCHDAY_CONTEST_IDS`: comma-separated list of contest IDs shown above
+- `MATCHDAY_DATE`: slot date (YYYY-MM-DD) to show, default `2026-11-21`
 - `REFRESH_MINUTES`: default `25`
 
 ## Dashboard
 
-The dashboard includes a contest multi-select, a per-contest summary, status/MCQ filters, search, and filtered CSV export. It shows candidates booked for the latest upcoming matchday (or latest available date when none are upcoming), along with candidates whose platform upload date is after November 1 of the current year. Slot metrics count only bookings for the latest matchday; other-date bookings remain visible in the tracker with a distinct status. MCQ completion is summarized by contest, and candidate-level MCQ details remain in the tracker.
+The dashboard includes a contest multi-select, a per-contest summary, status/MCQ filters, search, and filtered CSV export. It shows only jobseekers who chose a slot on the configured matchday (`MATCHDAY_DATE`, default 21 Nov 2026); everyone else is excluded. MCQ completion is summarized by contest, and candidate-level MCQ details remain in the tracker.
 
 Candidate rows contain contest/contest ID, name, email, phone, profile source, recruiter name/email, MCQ given, specific MCQ contest, MCQ status, score, start/submission timestamps, application status and slot details.
 

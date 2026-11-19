@@ -29,6 +29,7 @@ DEFAULT_IDS = [
     "6ae0dfbfadbc2668e8190529",  # Data Engineer - Senior
 ]
 CONTEST_IDS = [x.strip() for x in setting("MATCHDAY_CONTEST_IDS", ",".join(DEFAULT_IDS)).split(",") if x.strip()]
+MATCHDAY_DATE = setting("MATCHDAY_DATE", "2026-11-21")
 REFRESH_MS = max(1, int(setting("REFRESH_MINUTES", "25"))) * 60 * 1000
 
 
@@ -265,27 +266,14 @@ selected = st.multiselect("Contests", options=all_names, default=all_names)
 view = df[df["Contest"].isin(selected)]
 st.caption(f"Last fetched {datetime.now(IST).strftime('%d %b %Y %I:%M:%S %p IST')} · MCQ completed means evaluated + submitted, not necessarily passed.")
 
-# Limit the dashboard to the latest upcoming matchday, plus candidates uploaded
-# after November 1 who may not have booked that matchday yet.
+# Limit the dashboard to jobseekers who chose a slot on the configured matchday.
 booking_rows = view[view["Slot Date"].fillna("").astype(str).ne("")].copy()
 booking_rows["Matchday Date"] = booking_rows["Slot Date"].map(date_label)
-available_dates = sorted(d for d in booking_rows["Matchday Date"].unique().tolist() if d)
-today_label = datetime.now(IST).strftime("%Y-%m-%d")
-upcoming_dates = [d for d in available_dates if d >= today_label]
-latest_matchday = max(upcoming_dates) if upcoming_dates else (max(available_dates) if available_dates else "")
-upload_cutoff = f"{datetime.now(IST).year}-11-01"
-if latest_matchday:
-    latest_matchday_display = datetime.strptime(latest_matchday, "%Y-%m-%d").strftime("%d %b %Y") if len(latest_matchday) == 10 and latest_matchday[4] == "-" else latest_matchday
-    st.caption(f"Showing jobseekers booked for the latest matchday ({latest_matchday_display}) and jobseekers uploaded after 1 Nov {datetime.now(IST).year}.")
-    view = view[
-        (view["Slot Date"].map(date_label) == latest_matchday)
-        | (view["Platform Upload Date"].fillna("").astype(str) > upload_cutoff)
-    ].copy()
-else:
-    st.caption(f"No synced slot dates found. Showing jobseekers uploaded after 1 Nov {datetime.now(IST).year}.")
-    view = view[view["Platform Upload Date"].fillna("").astype(str) > upload_cutoff].copy()
-# Recent uploads can retain older candidate-level bookings; count only the selected matchday.
-view["Latest Matchday Booked?"] = view["Slot Date"].map(date_label).eq(latest_matchday) if latest_matchday else False
+latest_matchday = MATCHDAY_DATE
+matchday_display = datetime.strptime(latest_matchday, "%Y-%m-%d").strftime("%d %b %Y")
+st.caption(f"Showing only jobseekers who chose a slot on {matchday_display}.")
+view = view[view["Slot Date"].map(date_label) == latest_matchday].copy()
+view["Latest Matchday Booked?"] = True
 completed_rows = view["MCQ Status"].eq("evaluated") & view["Submitted (IST)"].fillna("").astype(str).ne("")
 has_slot = view["Slot Date"].fillna("").astype(str).ne("")
 latest_booked = view["Latest Matchday Booked?"]
