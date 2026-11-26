@@ -337,7 +337,58 @@ if mcq_filter != "All":
 if search:
     columns = ["Name", "Email", "Phone Number", "Jobseeker Location", "Recruiter Name", "Jobseeker ID"]
     filtered = filtered[filtered[columns].fillna("").astype(str).apply(lambda col: col.str.contains(search, case=False, regex=False)).any(axis=1)]
+filterable = [c for c in filtered.columns if c != "Latest Matchday Booked?"]
+with st.expander("Column filters (custom, per column)"):
+    chosen = st.multiselect("Columns to filter", filterable, key="col_filter_cols")
+    text_ops = ["is one of", "contains", "does not contain", "equals", "starts with", "ends with", "matches regex", "is empty", "is not empty"]
+    num_ops = ["between", "≥", "≤", "="]
+    for col in chosen:
+        series = view[col]
+        left, right = st.columns([1, 2])
+        numeric = pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series)
+        op = left.selectbox(col, num_ops + text_ops[7:] if numeric else text_ops, key=f"op_{col}")
+        text = series.fillna("").astype(str)
+        ftext = filtered[col].fillna("").astype(str)
+        if op == "is empty":
+            filtered = filtered[ftext.str.strip() == ""]
+        elif op == "is not empty":
+            filtered = filtered[ftext.str.strip() != ""]
+        elif numeric:
+            nums = pd.to_numeric(filtered[col], errors="coerce")
+            lo, hi = float(series.min()), float(series.max())
+            if op == "between":
+                a, b = right.slider("Range", lo, hi, (lo, hi), key=f"val_{col}") if lo < hi else (lo, hi)
+                filtered = filtered[nums.between(a, b)]
+            else:
+                v = right.number_input("Value", value=lo, key=f"val_{col}")
+                filtered = filtered[{"≥": nums >= v, "≤": nums <= v, "=": nums == v}[op]]
+        elif op == "is one of":
+            options = sorted(text.unique().tolist())
+            picked = right.multiselect("Values", options, key=f"val_{col}")
+            if picked:
+                filtered = filtered[ftext.isin(picked)]
+        else:
+            val = right.text_input("Value", key=f"val_{col}")
+            if val:
+                if op == "contains":
+                    mask = ftext.str.contains(val, case=False, regex=False)
+                elif op == "does not contain":
+                    mask = ~ftext.str.contains(val, case=False, regex=False)
+                elif op == "equals":
+                    mask = ftext.str.lower() == val.lower()
+                elif op == "starts with":
+                    mask = ftext.str.lower().str.startswith(val.lower())
+                elif op == "ends with":
+                    mask = ftext.str.lower().str.endswith(val.lower())
+                else:
+                    try:
+                        mask = ftext.str.contains(val, case=False, regex=True)
+                    except Exception:
+                        right.error("Invalid regex")
+                        mask = pd.Series(True, index=ftext.index)
+                filtered = filtered[mask]
 display_filtered = filtered.drop(columns=["Latest Matchday Booked?"], errors="ignore")
+st.caption(f"Showing {len(display_filtered)} of {len(view)} rows")
 st.dataframe(display_filtered, hide_index=True, use_container_width=True, height=470)
 st.download_button("Download filtered CSV", display_filtered.to_csv(index=False).encode("utf-8-sig"), file_name=f"hh_multi_contest_mcq_{datetime.now(IST).strftime('%Y%m%d_%H%M')}.csv", mime="text/csv")
 st.caption("A candidate may appear once per contest. Slot bookings have no contestId and are attributed via verified contest membership; Zoho-only bookings not synced to matchdaySlotBookings are excluded. Missing profile source/recruiter fields remain blank rather than inferred.")
