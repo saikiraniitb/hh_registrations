@@ -8,7 +8,7 @@ Read-only Streamlit dashboard for three Data Engineer contests:
 | Mid Level | `6ae0de9ac4a2c5c791cfea9f` |
 | Senior Level | `6ae0dfbfadbc2668e8190529` |
 
-The app reads `Marketplace.jobSeekerContests`, `mcqAttempts`, `users`, `jobSeekerProfile`, `recruiterAddProfiles`, `recruiterProfile`, `contests`, . It never writes to MongoDB.
+The app reads `Marketplace.jobSeekerContests`, `mcqAttempts`, `users`, `jobSeekerProfile`, `recruiterAddProfiles`, `recruiterProfile`, and `contests`. It never writes to MongoDB.
 
 ## Run
 
