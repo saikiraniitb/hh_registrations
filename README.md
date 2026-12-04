@@ -8,7 +8,7 @@ Read-only Streamlit dashboard for three Data Engineer contests:
 | Mid Level | `6ae0de9ac4a2c5c791cfea9f` |
 | Senior Level | `6ae0dfbfadbc2668e8190529` |
 
-The app reads `Marketplace.jobSeekerContests`, `mcqAttempts`, `users`, `jobSeekerProfile`, `recruiterAddProfiles`, `recruiterProfile`, `contests`, and `matchdaySlotBookings`. It never writes to MongoDB.
+The app reads `Marketplace.jobSeekerContests`, `mcqAttempts`, `users`, `jobSeekerProfile`, `recruiterAddProfiles`, `recruiterProfile`, `contests`, . It never writes to MongoDB.
 
 ## Run
 
@@ -40,6 +40,6 @@ Candidate rows contain contest/contest ID, name, email, phone, profile source, r
 
 **Profile source** is taken from the matching `recruiterAddProfiles.jobseekerDetails.source` when available, otherwise `users.source`. **Recruiter** is the uploader for the contest when available, otherwise `mcqAttempts.recruiterId`. Missing values stay blank.
 
-**Bookings:** `matchdaySlotBookings` has no contest ID; booking data is mapped to candidate membership and may therefore display for multiple contests for a candidate. Externally booked Zoho slots are not included unless synchronized to this collection.
+**Bookings:** Slot data is read from `recruiterAddProfiles.jobseekerDetails[].phygitalData[]`. Each booking is attributed to its own `(contestId, jsId)` pair, with `slotDate`, `slotTime`, and `bookedAt` used to select the latest entry. Repeated upload records do not inflate counts, and a candidate's booking in one contest will not appear in other contests.
 
 **Security:** use a MongoDB read-only account, restricted database/network access, and Streamlit SSO/private deployment. Candidate personal information should not be publicly exposed. Never commit credentials or `.streamlit/secrets.toml`.
