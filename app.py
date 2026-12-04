@@ -118,17 +118,16 @@ def load_data(_client, ids):
     users = list(db.users.find({"_id": {"$in": mongo_ids(list(candidate_ids))}}, {"email": 1, "source": 1, "name": 1, "firstName": 1, "lastName": 1, "createdAt": 1}))
     profiles = list(db.jobSeekerProfile.find({"_id": {"$in": mongo_ids(list(candidate_ids))}}, {"personal_info.firstName": 1, "personal_info.middleName": 1, "personal_info.lastName": 1, "personal_info.email": 1, "personal_info.phoneNumber": 1, "work_experience.currentLocation": 1, "work_experience.isCurrentlyWorking": 1, "completeResumeDetails.parsed_resume.ResumeParserData.Address.City": 1, "completeResumeDetails.parsed_resume.ResumeParserData.Address.State": 1}))
     # One upload may appear multiple times. Choose a candidate/contest-specific record without multiplying totals.
-    uploads = list(db.recruiterAddProfiles.find({"contestId": {"$in": cid_values}}, {"contestId": 1, "recruiterId": 1, "jobseekerDetails.jsId": 1, "jobseekerDetails.source": 1, "jobseekerDetails.createdAt": 1}))
+    uploads = list(db.recruiterAddProfiles.find({"contestId": {"$in": cid_values}}, {"contestId": 1, "recruiterId": 1, "jobseekerDetails.jsId": 1, "jobseekerDetails.source": 1, "jobseekerDetails.createdAt": 1, "jobseekerDetails.phygitalData": 1}))
     recruiter_ids = {sid(a.get("recruiterId")) for a in attempts if a.get("recruiterId")}
     recruiter_ids.update(sid(u.get("recruiterId")) for u in uploads if u.get("recruiterId"))
     recruiters = list(db.recruiterProfile.find({"_id": {"$in": mongo_ids(list(recruiter_ids))}}, {"basic_details.firstName": 1, "basic_details.middleName": 1, "basic_details.lastName": 1, "additionalData.display_name": 1}))
     recruiter_users = list(db.users.find({"_id": {"$in": mongo_ids(list(recruiter_ids))}}, {"email": 1, "role": 1}))
-    bookings = list(db.matchdaySlotBookings.find({}, {"userId": 1, "email": 1, "slotDate": 1, "slotTime": 1, "createdAt": 1}))
-    return titles, members, attempts, users, profiles, uploads, recruiters, recruiter_users, bookings
+    return titles, members, attempts, users, profiles, uploads, recruiters, recruiter_users
 
 
 def build_rows(data):
-    titles, members, attempts, users, profiles, uploads, recruiters, recruiter_users, bookings = data
+    titles, members, attempts, users, profiles, uploads, recruiters, recruiter_users = data
     user_map = {sid(u["_id"]): u for u in users}
     profile_map = {sid(p["_id"]): p for p in profiles}
     recruiter_map = {sid(r["_id"]): r for r in recruiters}
@@ -154,24 +153,22 @@ def build_rows(data):
             k = (cid, sid(item.get("jsId")))
             if k not in sources or timestamp(item.get("createdAt")) >= timestamp(sources[k][0].get("createdAt")):
                 sources[k] = (item, sid(upload.get("recruiterId")))
-    member_ids = {jid for _, jid in membership}
-    member_emails = {normal_email(user_map.get(jid, {}).get("email") or (profile_map.get(jid, {}).get("personal_info") or {}).get("email")) for jid in member_ids}
-    member_emails.discard("")
-    # Bookings contain no contest ID. They are candidate-level and may appear for multiple contests.
+    # Phygital slot bookings are nested in recruiterAddProfiles for each contest/jobseeker.
+    # Read every upload record: the latest profile upload need not be the record holding a booking.
     booking_map = {}
-    for b in bookings:
-        bid = sid(b.get("userId"))
-        email = normal_email(b.get("email"))
-        if bid not in member_ids and email not in member_emails:
-            continue
-        if bid:
-            keys = [bid]
-        else:
-            keys = [jid for jid in member_ids if normal_email(user_map.get(jid, {}).get("email") or (profile_map.get(jid, {}).get("personal_info") or {}).get("email")) == email]
-        for jid in keys:
-            old = booking_map.get(jid)
-            if old is None or timestamp(b.get("createdAt")) >= timestamp(old.get("createdAt")):
-                booking_map[jid] = b
+    for upload in uploads:
+        cid = sid(upload.get("contestId"))
+        for item in upload.get("jobseekerDetails") or []:
+            jid = sid(item.get("jsId"))
+            if not cid or not jid:
+                continue
+            for booking in item.get("phygitalData") or []:
+                if not isinstance(booking, dict) or not booking.get("slotDate") or not booking.get("slotTime"):
+                    continue
+                key = (cid, jid)
+                previous = booking_map.get(key)
+                if previous is None or timestamp(booking.get("bookedAt")) >= timestamp(previous.get("bookedAt")):
+                    booking_map[key] = booking
     rows = []
     for cid, jid in sorted(set(membership) | set(latest)):
         m = membership.get((cid, jid), {})
@@ -189,7 +186,7 @@ def build_rows(data):
             recruiter_name = rec_email.split("@")[0].replace(".", " ").title()
         completed = a.get("status") == "evaluated" and bool(a.get("submittedAt"))
         has_attempt = bool(a)
-        booking = booking_map.get(jid) if (cid, jid) in membership else None
+        booking = booking_map.get((cid, jid))
         if completed and booking:
             state = "🟢 MCQ + slot booked"
         elif completed:
@@ -391,4 +388,4 @@ display_filtered = filtered.drop(columns=["Latest Matchday Booked?"], errors="ig
 st.caption(f"Showing {len(display_filtered)} of {len(view)} rows")
 st.dataframe(display_filtered, hide_index=True, use_container_width=True, height=470)
 st.download_button("Download filtered CSV", display_filtered.to_csv(index=False).encode("utf-8-sig"), file_name=f"hh_multi_contest_mcq_{datetime.now(IST).strftime('%Y%m%d_%H%M')}.csv", mime="text/csv")
-st.caption("A candidate may appear once per contest. Slot bookings have no contestId and are attributed via verified contest membership; Zoho-only bookings not synced to matchdaySlotBookings are excluded. Missing profile source/recruiter fields remain blank rather than inferred.")
+st.caption("A candidate may appear once per contest. Slot bookings are read from recruiterAddProfiles.jobseekerDetails.phygitalData and matched by contest ID + jobseeker ID. Missing profile source/recruiter fields remain blank rather than inferred.")
