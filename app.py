@@ -427,12 +427,12 @@ if report_range:
     attempted = attempted & started_dates.fillna("").between(report_start, report_end)
     completed = completed & filtered["MCQ Completed Date"].fillna("").between(report_start, report_end)
     booked = booked & filtered["Slot Date"].map(date_label).between(report_start, report_end)
-    st.caption("Each metric uses its own event date within the reporting period. Additional column filters narrow all metrics further.")
+    st.caption("Total jobseekers is the unique all-time population across selected contests, regardless of date, stage or other filters. Remaining metrics use their own event dates and additional filters.")
 else:
-    st.caption("Jobseekers uploaded counts unique IDs with a recorded recruiter profile upload in the selected scope.")
+    st.caption("Total jobseekers is the unique all-time population across selected contests, regardless of date, stage or other filters.")
 
 metrics = [
-    ("Jobseekers uploaded", filtered.loc[uploaded, "Jobseeker ID"].nunique()),
+    ("Total jobseekers (all stages)", df.loc[df["Contest"].isin(selected), "Jobseeker ID"].nunique()),
     ("MCQ attempted", int(attempted.sum())),
     ("MCQ completed", int(completed.sum())),
     ("Slots booked", int(booked.sum())),
@@ -441,10 +441,10 @@ for column, (label, value) in zip(st.columns(4), metrics):
     column.metric(label, value)
 st.subheader("Contest-wise MCQ summary (filtered)")
 summary = pd.concat([
-    filtered.loc[uploaded].groupby("Contest")["Jobseeker ID"].nunique().rename("Candidates"),
+    df.loc[df["Contest"].isin(selected)].groupby("Contest")["Jobseeker ID"].nunique().rename("Total_Jobseekers"),
     filtered.loc[completed].groupby("Contest").size().rename("MCQ_Completed"),
     filtered.loc[booked].groupby("Contest").size().rename("Slots_Booked"),
-], axis=1).reindex(filtered["Contest"].unique()).fillna(0).astype(int).rename_axis("Contest").reset_index()
+], axis=1).reindex(list(dict.fromkeys(selected))).fillna(0).astype(int).rename_axis("Contest").reset_index()
 st.dataframe(summary, hide_index=True, use_container_width=True)
 st.subheader("Bookings by date (filtered)" if all_dates else "Bookings by latest matchday (filtered)")
 selected_bookings = filtered[booked].copy()
