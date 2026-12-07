@@ -417,6 +417,13 @@ with st.expander("Additional global column filters"):
                 filtered = filtered[mask]
 
 st.subheader("Overall statistics (filtered)")
+# Official contest population: membership only, all stages and dates.
+official_members = pd.DataFrame([
+    {"Contest": data[0].get(sid(m.get("contestId")), sid(m.get("contestId"))),
+     "Contest ID": sid(m.get("contestId")), "Jobseeker ID": sid(m.get("jobSeekerId"))}
+    for m in data[1] if m.get("contestId") and m.get("jobSeekerId")
+], columns=["Contest", "Contest ID", "Jobseeker ID"]).drop_duplicates(["Contest ID", "Jobseeker ID"])
+official_members = official_members[official_members["Contest"].isin(selected)]
 uploaded = filtered["_Upload Dates"].map(bool)
 attempted = filtered["MCQ Given?"].eq("Yes")
 completed = filtered["MCQ Status"].eq("evaluated") & filtered["Submitted (IST)"].fillna("").astype(str).ne("")
@@ -427,21 +434,22 @@ if report_range:
     attempted = attempted & started_dates.fillna("").between(report_start, report_end)
     completed = completed & filtered["MCQ Completed Date"].fillna("").between(report_start, report_end)
     booked = booked & filtered["Slot Date"].map(date_label).between(report_start, report_end)
-    st.caption("Total jobseekers is the unique all-time population across selected contests, regardless of date, stage or other filters. Remaining metrics use their own event dates and additional filters.")
+    st.caption("Unique jobseekers and total contest profiles are based on official jobSeekerContests memberships, irrespective of date or stage. A jobseeker in multiple contests counts once in unique jobseekers and once per contest in total contest profiles. Remaining metrics use their own event dates and additional filters.")
 else:
     st.caption("Total jobseekers is the unique all-time population across selected contests, regardless of date, stage or other filters.")
 
 metrics = [
-    ("Total jobseekers (all stages)", df.loc[df["Contest"].isin(selected), "Jobseeker ID"].nunique()),
+    ("Unique jobseekers (all stages)", official_members["Jobseeker ID"].nunique()),
+    ("Total contest profiles", len(official_members)),
     ("MCQ attempted", int(attempted.sum())),
     ("MCQ completed", int(completed.sum())),
     ("Slots booked", int(booked.sum())),
 ]
-for column, (label, value) in zip(st.columns(4), metrics):
+for column, (label, value) in zip(st.columns(5), metrics):
     column.metric(label, value)
 st.subheader("Contest-wise MCQ summary (filtered)")
 summary = pd.concat([
-    df.loc[df["Contest"].isin(selected)].groupby("Contest")["Jobseeker ID"].nunique().rename("Total_Jobseekers"),
+    official_members.groupby("Contest")["Jobseeker ID"].nunique().rename("Total_Jobseekers"),
     filtered.loc[completed].groupby("Contest").size().rename("MCQ_Completed"),
     filtered.loc[booked].groupby("Contest").size().rename("Slots_Booked"),
 ], axis=1).reindex(list(dict.fromkeys(selected))).fillna(0).astype(int).rename_axis("Contest").reset_index()
