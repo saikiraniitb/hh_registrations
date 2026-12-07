@@ -294,34 +294,8 @@ view.loc[~completed_rows & has_slot & ~latest_booked, "Status"] = "🟣 Other-da
 booking_rows = view[view["Slot Date"].fillna("").astype(str).ne("")].copy()
 booking_rows["Matchday Date"] = booking_rows["Slot Date"].map(date_label)
 
-if not view.empty:
-    booked = view["Latest Matchday Booked?"]
-    metrics = [
-        ("Jobseekers", len(view)),
-        ("MCQ attempted", int((view["MCQ Given?"] == "Yes").sum())),
-        ("Slots booked", int(booked.sum())),
-    ]
-    for column, (label, value) in zip(st.columns(3), metrics):
-        column.metric(label, value)
-    st.subheader("Contest-wise MCQ summary")
-    summary = view.groupby("Contest", sort=False).agg(
-        Candidates=("Jobseeker ID", "count"),
-        MCQ_Completed=("Status", lambda x: int(x.isin(["🟢 MCQ + slot booked", "🟠 MCQ completed only", "🟣 MCQ completed + other-date slot booked"]).sum())),
-        Slots_Booked=("Latest Matchday Booked?", "sum"),
-    ).reset_index()
-    st.dataframe(summary, hide_index=True, use_container_width=True)
-    st.subheader("Bookings by latest matchday")
-    selected_bookings = booking_rows[booking_rows["Matchday Date"] == latest_matchday]
-    if selected_bookings.empty:
-        st.info("No synced slot bookings for the latest matchday.")
-    else:
-        slots = selected_bookings.groupby(["Matchday Date", "Slot Time"], dropna=False).agg(
-            Candidates=("Jobseeker ID", "nunique"),
-        ).reset_index().sort_values(["Matchday Date", "Slot Time"])
-        slots["Matchday Date"] = slots["Matchday Date"].map(lambda d: datetime.strptime(d, "%Y-%m-%d").strftime("%d %b %Y") if len(d) == 10 and d[4] == "-" else d)
-        st.dataframe(slots, hide_index=True, use_container_width=True)
-
-st.subheader("Candidate-level tracker")
+st.subheader("Global dashboard filters")
+st.caption("All filters below apply to overall statistics, contest summaries, slot breakdowns and CSV exports.")
 statuses = ["All"] + sorted(view["Status"].dropna().unique().tolist())
 status_filter = st.selectbox("Filter by status", statuses)
 mcq_filter = st.selectbox("MCQ given", ["All", "Yes", "No"])
@@ -335,7 +309,7 @@ if search:
     columns = ["Name", "Email", "Phone Number", "Jobseeker Location", "Recruiter Name", "Jobseeker ID"]
     filtered = filtered[filtered[columns].fillna("").astype(str).apply(lambda col: col.str.contains(search, case=False, regex=False)).any(axis=1)]
 filterable = [c for c in filtered.columns if c != "Latest Matchday Booked?"]
-with st.expander("Column filters (custom, per column)"):
+with st.expander("Additional global column filters"):
     chosen = st.multiselect("Columns to filter", filterable, key="col_filter_cols")
     text_ops = ["is one of", "contains", "does not contain", "equals", "starts with", "ends with", "matches regex", "is empty", "is not empty"]
     num_ops = ["between", "≥", "≤", "="]
@@ -384,6 +358,38 @@ with st.expander("Column filters (custom, per column)"):
                         right.error("Invalid regex")
                         mask = pd.Series(True, index=ftext.index)
                 filtered = filtered[mask]
+
+st.subheader("Overall statistics (filtered)")
+booked = filtered["Latest Matchday Booked?"]
+metrics = [
+    ("Jobseekers", len(filtered)),
+    ("MCQ attempted", int((filtered["MCQ Given?"] == "Yes").sum())),
+    ("MCQ completed", int((filtered["MCQ Status"].eq("evaluated") & filtered["Submitted (IST)"].fillna("").astype(str).ne("")).sum())),
+    ("Slots booked", int(booked.sum())),
+]
+for column, (label, value) in zip(st.columns(4), metrics):
+    column.metric(label, value)
+st.subheader("Contest-wise MCQ summary (filtered)")
+summary = filtered.groupby("Contest", sort=False).agg(
+    Candidates=("Jobseeker ID", "count"),
+    MCQ_Completed=("Status", lambda x: int(x.isin(["🟢 MCQ + slot booked", "🟠 MCQ completed only", "🟣 MCQ completed + other-date slot booked"]).sum())),
+    Slots_Booked=("Latest Matchday Booked?", "sum"),
+).reset_index()
+st.dataframe(summary, hide_index=True, use_container_width=True)
+st.subheader("Bookings by latest matchday (filtered)")
+selected_bookings = filtered[filtered["Latest Matchday Booked?"]].copy()
+selected_bookings["Matchday Date"] = selected_bookings["Slot Date"].map(date_label)
+if selected_bookings.empty:
+    st.info("No synced slot bookings for the latest matchday.")
+else:
+    slots = selected_bookings.groupby(["Matchday Date", "Slot Time"], dropna=False).agg(
+        Candidates=("Jobseeker ID", "nunique"),
+    ).reset_index().sort_values(["Matchday Date", "Slot Time"])
+    slots["Matchday Date"] = slots["Matchday Date"].map(lambda d: datetime.strptime(d, "%Y-%m-%d").strftime("%d %b %Y") if len(d) == 10 and d[4] == "-" else d)
+    st.dataframe(slots, hide_index=True, use_container_width=True)
+
+
+st.subheader("Candidate-level tracker")
 display_filtered = filtered.drop(columns=["Latest Matchday Booked?"], errors="ignore")
 st.caption(f"Showing {len(display_filtered)} of {len(view)} rows")
 st.dataframe(display_filtered, hide_index=True, use_container_width=True, height=470)
