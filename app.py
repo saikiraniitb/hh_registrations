@@ -447,6 +447,14 @@ metrics = [
 ]
 for column, (label, value) in zip(st.columns(5), metrics):
     column.metric(label, value)
+# Export precisely the rows used by each MCQ metric, preserving contest-level duplicates.
+mcq_export_columns = [c for c in ["Jobseeker ID", "Name", "Email", "Phone Number", "Contest", "Contest ID", "Recruiter Name", "Platform Upload Date", "MCQ Status", "Score (%)", "MCQ Started (IST)", "Submitted (IST)", "Slot Date", "Slot Time"] if c in filtered.columns]
+completed_export = filtered.loc[completed, mcq_export_columns]
+attempted_export = filtered.loc[attempted, mcq_export_columns]
+export_left, export_right = st.columns(2)
+export_left.download_button(f"Download MCQ attempted list ({len(attempted_export)})", attempted_export.to_csv(index=False).encode("utf-8-sig"), file_name="mcq_attempted_filtered.csv", mime="text/csv", key="download_attempted_exact")
+export_right.download_button(f"Download MCQ completed list ({len(completed_export)})", completed_export.to_csv(index=False).encode("utf-8-sig"), file_name="mcq_completed_filtered.csv", mime="text/csv", key="download_completed_exact")
+st.caption(f"Unique jobseekers in attempted list: {attempted_export['Jobseeker ID'].nunique()} · Unique jobseekers in completed list: {completed_export['Jobseeker ID'].nunique()}")
 st.subheader("Contest-wise MCQ summary (filtered)")
 summary = pd.concat([
     official_members.groupby("Contest")["Jobseeker ID"].nunique().rename("Total_Jobseekers"),
