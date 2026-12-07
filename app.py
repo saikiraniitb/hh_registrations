@@ -115,10 +115,11 @@ def load_data(_client, ids):
     attempts = list(db.mcqAttempts.find({"contestId": {"$in": cid_values}}, {"contestId": 1, "jobseekerId": 1, "recruiterId": 1, "status": 1, "startedAt": 1, "submittedAt": 1, "result.percentageScore": 1}))
     candidate_ids = {sid(x.get("jobSeekerId")) for x in members if x.get("jobSeekerId")}
     candidate_ids.update(sid(x.get("jobseekerId")) for x in attempts if x.get("jobseekerId"))
+    uploads = list(db.recruiterAddProfiles.find({"contestId": {"$in": cid_values}}, {"contestId": 1, "recruiterId": 1, "jobseekerDetails.jsId": 1, "jobseekerDetails.source": 1, "jobseekerDetails.createdAt": 1, "jobseekerDetails.phygitalData": 1}))
+    candidate_ids.update(sid(item.get("jsId")) for u in uploads for item in (u.get("jobseekerDetails") or []) if item.get("jsId"))
     users = list(db.users.find({"_id": {"$in": mongo_ids(list(candidate_ids))}}, {"email": 1, "source": 1, "name": 1, "firstName": 1, "lastName": 1, "createdAt": 1}))
     profiles = list(db.jobSeekerProfile.find({"_id": {"$in": mongo_ids(list(candidate_ids))}}, {"personal_info.firstName": 1, "personal_info.middleName": 1, "personal_info.lastName": 1, "personal_info.email": 1, "personal_info.phoneNumber": 1, "work_experience.currentLocation": 1, "work_experience.isCurrentlyWorking": 1, "completeResumeDetails.parsed_resume.ResumeParserData.Address.City": 1, "completeResumeDetails.parsed_resume.ResumeParserData.Address.State": 1}))
     # One upload may appear multiple times. Choose a candidate/contest-specific record without multiplying totals.
-    uploads = list(db.recruiterAddProfiles.find({"contestId": {"$in": cid_values}}, {"contestId": 1, "recruiterId": 1, "jobseekerDetails.jsId": 1, "jobseekerDetails.source": 1, "jobseekerDetails.createdAt": 1, "jobseekerDetails.phygitalData": 1}))
     recruiter_ids = {sid(a.get("recruiterId")) for a in attempts if a.get("recruiterId")}
     recruiter_ids.update(sid(u.get("recruiterId")) for u in uploads if u.get("recruiterId"))
     recruiters = list(db.recruiterProfile.find({"_id": {"$in": mongo_ids(list(recruiter_ids))}}, {"basic_details.firstName": 1, "basic_details.middleName": 1, "basic_details.lastName": 1, "additionalData.display_name": 1}))
@@ -147,10 +148,16 @@ def build_rows(data):
         if not old or timestamp(a.get("submittedAt") or a.get("startedAt")) >= timestamp(old.get("submittedAt") or old.get("startedAt")):
             latest[k] = a
     sources = {}
+    upload_dates = {}
     for upload in uploads:
         cid = sid(upload.get("contestId"))
         for item in upload.get("jobseekerDetails", []):
             k = (cid, sid(item.get("jsId")))
+            if not k[0] or not k[1]:
+                continue
+            day = date_label(item.get("createdAt"))
+            if day:
+                upload_dates.setdefault(k, set()).add(day)
             if k not in sources or timestamp(item.get("createdAt")) >= timestamp(sources[k][0].get("createdAt")):
                 sources[k] = (item, sid(upload.get("recruiterId")))
     # Phygital slot bookings are nested in recruiterAddProfiles for each contest/jobseeker.
@@ -170,7 +177,7 @@ def build_rows(data):
                 if previous is None or timestamp(booking.get("bookedAt")) >= timestamp(previous.get("bookedAt")):
                     booking_map[key] = booking
     rows = []
-    for cid, jid in sorted(set(membership) | set(latest)):
+    for cid, jid in sorted(set(membership) | set(latest) | set(sources)):
         m = membership.get((cid, jid), {})
         a = latest.get((cid, jid), {})
         u = user_map.get(jid, {})
@@ -204,7 +211,8 @@ def build_rows(data):
             "Phone Number": info.get("phoneNumber") or "",
             "Jobseeker Location": jobseeker_location(p),
             "Profile Source": upload.get("source") or u.get("source") or "",
-            "Platform Upload Date": date_label((upload.get("createdAt") or u.get("createdAt"))),
+            "Platform Upload Date": date_label(upload.get("createdAt")),
+            "_Upload Dates": tuple(sorted(upload_dates.get((cid, jid), set()))),
             "Recruiter Name": recruiter_name,
             "Recruiter Email": rec_email,
             "MCQ Given?": "Yes" if has_attempt else "No",
@@ -271,8 +279,18 @@ today_label = datetime.now(IST).strftime("%Y-%m-%d")
 upcoming_dates = [d for d in available_dates if d >= today_label]
 latest_matchday = max(upcoming_dates) if upcoming_dates else (max(available_dates) if available_dates else "")
 upload_cutoff = f"{datetime.now(IST).year}-11-01"
-scope = st.radio("Dashboard date scope", ["Latest matchday + recent uploads", "All available dates"], horizontal=True)
-all_dates = scope == "All available dates"
+scope = st.radio("Dashboard date scope", ["Latest matchday + recent uploads", "All available dates", "Reporting date range"], horizontal=True, index=2)
+report_range = scope == "Reporting date range"
+report_start = report_end = None
+if report_range:
+    default_end = datetime.now(IST).date()
+    default_start = default_end.replace(day=1)
+    dates = st.date_input("Reporting period (IST)", value=(default_start, default_end), min_value=datetime(2000, 1, 1).date(), max_value=datetime(2100, 12, 31).date(), format="DD/MM/YYYY")
+    if len(dates) != 2:
+        st.info("Select both dates to calculate the reporting statistics.")
+        st.stop()
+    report_start, report_end = (d.isoformat() for d in dates)
+all_dates = scope != "Latest matchday + recent uploads"
 if all_dates:
     view = view.copy()
     view["Counted Slot Booking?"] = view["Slot Date"].fillna("").astype(str).str.strip().ne("")
@@ -315,7 +333,7 @@ if mcq_filter != "All":
 if search:
     columns = ["Name", "Email", "Phone Number", "Jobseeker Location", "Recruiter Name", "Jobseeker ID"]
     filtered = filtered[filtered[columns].fillna("").astype(str).apply(lambda col: col.str.contains(search, case=False, regex=False)).any(axis=1)]
-filterable = [c for c in filtered.columns if c != "Counted Slot Booking?"]
+filterable = [c for c in filtered.columns if c not in {"Counted Slot Booking?", "_Upload Dates"}]
 with st.expander("Additional global column filters"):
     chosen = st.multiselect("Columns to filter", filterable, key="col_filter_cols")
     text_ops = ["is one of", "contains", "does not contain", "equals", "starts with", "ends with", "matches regex", "is empty", "is not empty"]
@@ -399,24 +417,37 @@ with st.expander("Additional global column filters"):
                 filtered = filtered[mask]
 
 st.subheader("Overall statistics (filtered)")
+uploaded = filtered["_Upload Dates"].map(bool)
+attempted = filtered["MCQ Given?"].eq("Yes")
+completed = filtered["MCQ Status"].eq("evaluated") & filtered["Submitted (IST)"].fillna("").astype(str).ne("")
 booked = filtered["Counted Slot Booking?"]
+if report_range:
+    uploaded = filtered["_Upload Dates"].map(lambda days: any(report_start <= d <= report_end for d in days))
+    started_dates = pd.to_datetime(filtered["MCQ Started (IST)"], format="%d %b %Y %I:%M %p", errors="coerce").dt.strftime("%Y-%m-%d")
+    attempted = attempted & started_dates.fillna("").between(report_start, report_end)
+    completed = completed & filtered["MCQ Completed Date"].fillna("").between(report_start, report_end)
+    booked = booked & filtered["Slot Date"].map(date_label).between(report_start, report_end)
+    st.caption("Each metric uses its own event date within the reporting period. Additional column filters narrow all metrics further.")
+else:
+    st.caption("Jobseekers uploaded counts unique IDs with a recorded recruiter profile upload in the selected scope.")
+
 metrics = [
-    ("Jobseekers", len(filtered)),
-    ("MCQ attempted", int((filtered["MCQ Given?"] == "Yes").sum())),
-    ("MCQ completed", int((filtered["MCQ Status"].eq("evaluated") & filtered["Submitted (IST)"].fillna("").astype(str).ne("")).sum())),
+    ("Jobseekers uploaded", filtered.loc[uploaded, "Jobseeker ID"].nunique()),
+    ("MCQ attempted", int(attempted.sum())),
+    ("MCQ completed", int(completed.sum())),
     ("Slots booked", int(booked.sum())),
 ]
 for column, (label, value) in zip(st.columns(4), metrics):
     column.metric(label, value)
 st.subheader("Contest-wise MCQ summary (filtered)")
-summary = filtered.groupby("Contest", sort=False).agg(
-    Candidates=("Jobseeker ID", "count"),
-    MCQ_Completed=("Status", lambda x: int(x.isin(["🟢 MCQ + slot booked", "🟠 MCQ completed only", "🟣 MCQ completed + other-date slot booked"]).sum())),
-    Slots_Booked=("Counted Slot Booking?", "sum"),
-).reset_index()
+summary = pd.concat([
+    filtered.loc[uploaded].groupby("Contest")["Jobseeker ID"].nunique().rename("Candidates"),
+    filtered.loc[completed].groupby("Contest").size().rename("MCQ_Completed"),
+    filtered.loc[booked].groupby("Contest").size().rename("Slots_Booked"),
+], axis=1).reindex(filtered["Contest"].unique()).fillna(0).astype(int).rename_axis("Contest").reset_index()
 st.dataframe(summary, hide_index=True, use_container_width=True)
 st.subheader("Bookings by date (filtered)" if all_dates else "Bookings by latest matchday (filtered)")
-selected_bookings = filtered[filtered["Counted Slot Booking?"]].copy()
+selected_bookings = filtered[booked].copy()
 selected_bookings["Matchday Date"] = selected_bookings["Slot Date"].map(date_label)
 if selected_bookings.empty:
     st.info("No synced slot bookings match the selected filters.")
@@ -429,7 +460,8 @@ else:
 
 
 st.subheader("Candidate-level tracker")
-display_filtered = filtered.drop(columns=["Counted Slot Booking?"], errors="ignore")
+display_filtered = filtered.loc[uploaded | attempted | completed | booked] if report_range else filtered
+display_filtered = display_filtered.drop(columns=["Counted Slot Booking?", "_Upload Dates"], errors="ignore")
 st.caption(f"Showing {len(display_filtered)} of {len(view)} rows")
 st.dataframe(display_filtered, hide_index=True, use_container_width=True, height=470)
 st.download_button("Download filtered CSV", display_filtered.to_csv(index=False).encode("utf-8-sig"), file_name=f"hh_multi_contest_mcq_{datetime.now(IST).strftime('%Y%m%d_%H%M')}.csv", mime="text/csv")
