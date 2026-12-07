@@ -271,28 +271,35 @@ today_label = datetime.now(IST).strftime("%Y-%m-%d")
 upcoming_dates = [d for d in available_dates if d >= today_label]
 latest_matchday = max(upcoming_dates) if upcoming_dates else (max(available_dates) if available_dates else "")
 upload_cutoff = f"{datetime.now(IST).year}-11-01"
-if latest_matchday:
-    latest_matchday_display = datetime.strptime(latest_matchday, "%Y-%m-%d").strftime("%d %b %Y") if len(latest_matchday) == 10 and latest_matchday[4] == "-" else latest_matchday
-    st.caption(f"Showing jobseekers booked for the latest matchday ({latest_matchday_display}) and jobseekers uploaded after 1 Nov {datetime.now(IST).year}.")
-    view = view[
-        (view["Slot Date"].map(date_label) == latest_matchday)
-        | (view["Platform Upload Date"].fillna("").astype(str) > upload_cutoff)
-    ].copy()
+scope = st.radio("Dashboard date scope", ["Latest matchday + recent uploads", "All available dates"], horizontal=True)
+all_dates = scope == "All available dates"
+if all_dates:
+    view = view.copy()
+    view["Counted Slot Booking?"] = view["Slot Date"].fillna("").astype(str).str.strip().ne("")
+    st.caption("Showing all available candidate-contest records, including historical uploads and retained slot bookings.")
 else:
-    st.caption(f"No synced slot dates found. Showing jobseekers uploaded after 1 Nov {datetime.now(IST).year}.")
-    view = view[view["Platform Upload Date"].fillna("").astype(str) > upload_cutoff].copy()
-# Recent uploads can retain older candidate-level bookings; count only the selected matchday.
-view["Latest Matchday Booked?"] = view["Slot Date"].map(date_label).eq(latest_matchday) if latest_matchday else False
-completed_rows = view["MCQ Status"].eq("evaluated") & view["Submitted (IST)"].fillna("").astype(str).ne("")
-has_slot = view["Slot Date"].fillna("").astype(str).ne("")
-latest_booked = view["Latest Matchday Booked?"]
-view.loc[completed_rows & latest_booked, "Status"] = "🟢 MCQ + slot booked"
-view.loc[completed_rows & has_slot & ~latest_booked, "Status"] = "🟣 MCQ completed + other-date slot booked"
-view.loc[completed_rows & ~has_slot, "Status"] = "🟠 MCQ completed only"
-view.loc[~completed_rows & latest_booked, "Status"] = "🔵 Latest slot booked, MCQ pending"
-view.loc[~completed_rows & has_slot & ~latest_booked, "Status"] = "🟣 Other-date slot booked, MCQ pending"
-booking_rows = view[view["Slot Date"].fillna("").astype(str).ne("")].copy()
-booking_rows["Matchday Date"] = booking_rows["Slot Date"].map(date_label)
+    if latest_matchday:
+        latest_matchday_display = datetime.strptime(latest_matchday, "%Y-%m-%d").strftime("%d %b %Y") if len(latest_matchday) == 10 and latest_matchday[4] == "-" else latest_matchday
+        st.caption(f"Showing jobseekers booked for the latest matchday ({latest_matchday_display}) and jobseekers uploaded after 1 Nov {datetime.now(IST).year}.")
+        view = view[
+            (view["Slot Date"].map(date_label) == latest_matchday)
+            | (view["Platform Upload Date"].fillna("").astype(str) > upload_cutoff)
+        ].copy()
+    else:
+        st.caption(f"No synced slot dates found. Showing jobseekers uploaded after 1 Nov {datetime.now(IST).year}.")
+        view = view[view["Platform Upload Date"].fillna("").astype(str) > upload_cutoff].copy()
+    # Recent uploads can retain older candidate-level bookings; count only the selected matchday.
+    view["Counted Slot Booking?"] = view["Slot Date"].map(date_label).eq(latest_matchday) if latest_matchday else False
+    completed_rows = view["MCQ Status"].eq("evaluated") & view["Submitted (IST)"].fillna("").astype(str).ne("")
+    has_slot = view["Slot Date"].fillna("").astype(str).ne("")
+    latest_booked = view["Counted Slot Booking?"]
+    view.loc[completed_rows & latest_booked, "Status"] = "🟢 MCQ + slot booked"
+    view.loc[completed_rows & has_slot & ~latest_booked, "Status"] = "🟣 MCQ completed + other-date slot booked"
+    view.loc[completed_rows & ~has_slot, "Status"] = "🟠 MCQ completed only"
+    view.loc[~completed_rows & latest_booked, "Status"] = "🔵 Latest slot booked, MCQ pending"
+    view.loc[~completed_rows & has_slot & ~latest_booked, "Status"] = "🟣 Other-date slot booked, MCQ pending"
+    booking_rows = view[view["Slot Date"].fillna("").astype(str).ne("")].copy()
+    booking_rows["Matchday Date"] = booking_rows["Slot Date"].map(date_label)
 
 st.subheader("Global dashboard filters")
 st.caption("All filters below apply to overall statistics, contest summaries, slot breakdowns and CSV exports.")
@@ -308,14 +315,46 @@ if mcq_filter != "All":
 if search:
     columns = ["Name", "Email", "Phone Number", "Jobseeker Location", "Recruiter Name", "Jobseeker ID"]
     filtered = filtered[filtered[columns].fillna("").astype(str).apply(lambda col: col.str.contains(search, case=False, regex=False)).any(axis=1)]
-filterable = [c for c in filtered.columns if c != "Latest Matchday Booked?"]
+filterable = [c for c in filtered.columns if c != "Counted Slot Booking?"]
 with st.expander("Additional global column filters"):
     chosen = st.multiselect("Columns to filter", filterable, key="col_filter_cols")
     text_ops = ["is one of", "contains", "does not contain", "equals", "starts with", "ends with", "matches regex", "is empty", "is not empty"]
     num_ops = ["between", "≥", "≤", "="]
+    date_columns = {"Platform Upload Date", "MCQ Completed Date", "Slot Date", "MCQ Started (IST)", "Submitted (IST)"}
+
+    def filter_dates(series, column):
+        if column in {"MCQ Started (IST)", "Submitted (IST)"}:
+            return pd.to_datetime(series, format="%d %b %Y %I:%M %p", errors="coerce").dt.normalize()
+        return pd.to_datetime(series.map(date_label), format="%Y-%m-%d", errors="coerce").dt.normalize()
+
     for col in chosen:
         series = view[col]
         left, right = st.columns([1, 2])
+        if col in date_columns:
+            op = left.selectbox(col, ["Between dates", "is empty", "is not empty"], key=f"date_op_{col}")
+            dates = filter_dates(filtered[col], col)
+            if op == "is empty":
+                filtered = filtered[filtered[col].fillna("").astype(str).str.strip().eq("")]
+            elif op == "is not empty":
+                filtered = filtered[filtered[col].fillna("").astype(str).str.strip().ne("")]
+            else:
+                valid = filter_dates(series, col).dropna()
+                if valid.empty:
+                    right.info("No valid dates available for this column.")
+                    filtered = filtered.iloc[0:0]
+                else:
+                    start = valid.min().date()
+                    end = valid.max().date()
+                    bounds = right.date_input(
+                        f"{col}: From – To", value=(start, end),
+                        min_value=start, max_value=end,
+                        format="DD/MM/YYYY", key=f"date_range_{col}"
+                    )
+                    if len(bounds) == 2:
+                        filtered = filtered[dates.between(pd.Timestamp(bounds[0]), pd.Timestamp(bounds[1]), inclusive="both")]
+                    else:
+                        right.info("Select an end date to apply this range.")
+            continue
         numeric = pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series)
         op = left.selectbox(col, num_ops + text_ops[7:] if numeric else text_ops, key=f"op_{col}")
         text = series.fillna("").astype(str)
@@ -360,7 +399,7 @@ with st.expander("Additional global column filters"):
                 filtered = filtered[mask]
 
 st.subheader("Overall statistics (filtered)")
-booked = filtered["Latest Matchday Booked?"]
+booked = filtered["Counted Slot Booking?"]
 metrics = [
     ("Jobseekers", len(filtered)),
     ("MCQ attempted", int((filtered["MCQ Given?"] == "Yes").sum())),
@@ -373,14 +412,14 @@ st.subheader("Contest-wise MCQ summary (filtered)")
 summary = filtered.groupby("Contest", sort=False).agg(
     Candidates=("Jobseeker ID", "count"),
     MCQ_Completed=("Status", lambda x: int(x.isin(["🟢 MCQ + slot booked", "🟠 MCQ completed only", "🟣 MCQ completed + other-date slot booked"]).sum())),
-    Slots_Booked=("Latest Matchday Booked?", "sum"),
+    Slots_Booked=("Counted Slot Booking?", "sum"),
 ).reset_index()
 st.dataframe(summary, hide_index=True, use_container_width=True)
-st.subheader("Bookings by latest matchday (filtered)")
-selected_bookings = filtered[filtered["Latest Matchday Booked?"]].copy()
+st.subheader("Bookings by date (filtered)" if all_dates else "Bookings by latest matchday (filtered)")
+selected_bookings = filtered[filtered["Counted Slot Booking?"]].copy()
 selected_bookings["Matchday Date"] = selected_bookings["Slot Date"].map(date_label)
 if selected_bookings.empty:
-    st.info("No synced slot bookings for the latest matchday.")
+    st.info("No synced slot bookings match the selected filters.")
 else:
     slots = selected_bookings.groupby(["Matchday Date", "Slot Time"], dropna=False).agg(
         Candidates=("Jobseeker ID", "nunique"),
@@ -390,7 +429,7 @@ else:
 
 
 st.subheader("Candidate-level tracker")
-display_filtered = filtered.drop(columns=["Latest Matchday Booked?"], errors="ignore")
+display_filtered = filtered.drop(columns=["Counted Slot Booking?"], errors="ignore")
 st.caption(f"Showing {len(display_filtered)} of {len(view)} rows")
 st.dataframe(display_filtered, hide_index=True, use_container_width=True, height=470)
 st.download_button("Download filtered CSV", display_filtered.to_csv(index=False).encode("utf-8-sig"), file_name=f"hh_multi_contest_mcq_{datetime.now(IST).strftime('%Y%m%d_%H%M')}.csv", mime="text/csv")
